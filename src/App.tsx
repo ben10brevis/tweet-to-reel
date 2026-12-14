@@ -117,6 +117,7 @@ export function App() {
     const providerLabels: Record<typeof outcome.provider, string> = {
       fxtwitter: 'FxEmbed',
       vxtwitter: 'VxTwitter',
+      'react-tweet': 'X Syndication',
       syndication: 'X Syndication',
       oembed: 'X oEmbed',
     };

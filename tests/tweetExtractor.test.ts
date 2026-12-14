@@ -174,4 +174,47 @@ describe('extractTweetFromUrl', () => {
       expect(res.tweet.avatarUrl).toBe('https://unavatar.io/x/jack');
     }
   });
+
+  it('extracts via React-Tweet endpoint when FxTwitter and VxTwitter are blocked', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('react-tweet.vercel.app')) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                data: {
+                  __typename: 'Tweet',
+                  id_str: '1770825760162353449',
+                  text: '@jack Hello from the future',
+                  user: {
+                    name: 'Lex Fridman',
+                    screen_name: 'lexfridman',
+                    is_blue_verified: true,
+                    profile_image_url_https:
+                      'https://pbs.twimg.com/profile_images/1854713863817646088/nTmsz7jR_normal.jpg',
+                  },
+                },
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        return Promise.reject(new Error('Blocked by ISP'));
+      })
+    );
+
+    const res = await extractTweetFromUrl('https://x.com/lexfridman/status/1770825760162353449');
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.provider).toBe('react-tweet');
+      expect(res.tweet.displayName).toBe('Lex Fridman');
+      expect(res.tweet.username).toBe('lexfridman');
+      expect(res.tweet.verified).toBe(true);
+      expect(res.tweet.avatarUrl).toBe(
+        'https://pbs.twimg.com/profile_images/1854713863817646088/nTmsz7jR_400x400.jpg'
+      );
+    }
+  });
 });

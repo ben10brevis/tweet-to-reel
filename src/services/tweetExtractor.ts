@@ -39,10 +39,13 @@ interface VxTwitterResponse {
   error?: string;
 }
 
-interface SyndicationResponse {
+interface SyndicationTweetPayload {
   __typename?: string;
   id_str?: string;
   text?: string;
+  note_tweet?: {
+    text?: string;
+  };
   user?: {
     name?: string;
     screen_name?: string;
@@ -53,6 +56,10 @@ interface SyndicationResponse {
   };
 }
 
+interface ReactTweetApiResponse {
+  data?: SyndicationTweetPayload | null;
+}
+
 interface OEmbedResponse {
   url?: string;
   author_name?: string;
@@ -60,8 +67,8 @@ interface OEmbedResponse {
   html?: string;
 }
 
-const DIRECT_TIMEOUT_MS = 6000;
-const FALLBACK_TIMEOUT_MS = 9000;
+const DIRECT_TIMEOUT_MS = 8000;
+const FALLBACK_TIMEOUT_MS = 10000;
 
 /**
  * Upgrades Twitter's small `_normal` / `_200x200` avatar suffix to `_400x400`
@@ -153,7 +160,7 @@ async function fetchWithTimeout(url: string, timeoutMs: number): Promise<Respons
 
 interface ProviderOutcome {
   ok: true;
-  provider: 'fxtwitter' | 'vxtwitter' | 'syndication' | 'oembed';
+  provider: 'fxtwitter' | 'vxtwitter' | 'react-tweet' | 'syndication' | 'oembed';
   tweet: TweetData;
   warnings: string[];
 }
@@ -165,6 +172,54 @@ interface ProviderError {
 }
 
 type ProviderResponse = ProviderOutcome | ProviderError;
+
+function mapSyndicationPayload(
+  data: SyndicationTweetPayload | null | undefined,
+  provider: 'react-tweet' | 'syndication',
+  fallbackUsername: string,
+  tweetId: string,
+  canonicalUrl: string
+): ProviderResponse {
+  if (!data?.user?.screen_name || (data.text === undefined && !data.note_tweet?.text)) {
+    return {
+      ok: false,
+      code: 'NOT_FOUND',
+      message: 'Tweet not found or unavailable.',
+    };
+  }
+
+  const verified = Boolean(data.user.is_blue_verified || data.user.verified);
+  const badgeRaw = (data.user.verified_type ?? '').toLowerCase();
+  const badgeType: VerificationBadgeType =
+    badgeRaw === 'business' ? 'gold' : badgeRaw === 'government' ? 'grey' : 'blue';
+
+  const avatarUrl = upgradeTwitterAvatarUrl(data.user.profile_image_url_https);
+  const warnings: string[] = [];
+  if (!avatarUrl) {
+    warnings.push('Profile picture URL was unavailable; using a clean fallback avatar.');
+  }
+
+  const resolvedUser = normalizeUsername(data.user.screen_name || fallbackUsername);
+  const rawText = data.note_tweet?.text ?? data.text ?? '';
+
+  return {
+    ok: true,
+    provider,
+    tweet: {
+      displayName: decodeHtmlEntities(data.user.name || resolvedUser),
+      username: resolvedUser,
+      verified,
+      badgeType,
+      text: decodeHtmlEntities(rawText).trim(),
+      avatarUrl,
+      originalUrl: canonicalUrl.includes('/i/status/')
+        ? `https://x.com/${resolvedUser}/status/${tweetId}`
+        : canonicalUrl,
+      isCustomAvatar: false,
+    },
+    warnings,
+  };
+}
 
 async function tryFxTwitter(
   username: string,
@@ -256,6 +311,57 @@ async function tryFxTwitter(
     },
     warnings,
   };
+}
+
+async function tryReactTweetApi(
+  username: string,
+  tweetId: string,
+  canonicalUrl: string
+): Promise<ProviderResponse> {
+  const endpoint = `https://react-tweet.vercel.app/api/tweet/${encodeURIComponent(tweetId)}`;
+
+  let res: Response;
+  try {
+    res = await fetchWithTimeout(endpoint, DIRECT_TIMEOUT_MS);
+  } catch (err) {
+    const isTimeout = err instanceof Error && err.name === 'AbortError';
+    return {
+      ok: false,
+      code: 'NETWORK_ERROR',
+      message: isTimeout
+        ? 'React-Tweet metadata request timed out.'
+        : 'Network error while contacting React-Tweet metadata endpoint.',
+    };
+  }
+
+  if (res.status === 429) {
+    return {
+      ok: false,
+      code: 'RATE_LIMITED',
+      message: 'Public extraction endpoint is temporarily rate-limited.',
+    };
+  }
+
+  let payload: ReactTweetApiResponse | null = null;
+  try {
+    payload = (await res.json()) as ReactTweetApiResponse;
+  } catch {
+    return {
+      ok: false,
+      code: 'PARSE_ERROR',
+      message: 'Metadata endpoint returned unreadable data.',
+    };
+  }
+
+  if (res.status === 404 || !payload?.data) {
+    return {
+      ok: false,
+      code: 'NOT_FOUND',
+      message: 'Tweet not found. It may have been deleted or belongs to a private account.',
+    };
+  }
+
+  return mapSyndicationPayload(payload.data, 'react-tweet', username, tweetId, canonicalUrl);
 }
 
 async function tryVxTwitter(
@@ -371,9 +477,9 @@ async function trySyndicationViaProxy(
     };
   }
 
-  let data: SyndicationResponse | null = null;
+  let data: SyndicationTweetPayload | null = null;
   try {
-    data = (await res.json()) as SyndicationResponse;
+    data = (await res.json()) as SyndicationTweetPayload;
   } catch {
     return {
       ok: false,
@@ -382,43 +488,7 @@ async function trySyndicationViaProxy(
     };
   }
 
-  if (!data?.user?.screen_name || data.text === undefined) {
-    return {
-      ok: false,
-      code: 'NOT_FOUND',
-      message: 'Tweet not found or unavailable.',
-    };
-  }
-
-  const verified = Boolean(data.user.is_blue_verified || data.user.verified);
-  const badgeRaw = (data.user.verified_type ?? '').toLowerCase();
-  const badgeType: VerificationBadgeType =
-    badgeRaw === 'business' ? 'gold' : badgeRaw === 'government' ? 'grey' : 'blue';
-
-  const avatarUrl = upgradeTwitterAvatarUrl(data.user.profile_image_url_https);
-  const warnings: string[] = [];
-  if (!avatarUrl) {
-    warnings.push('Profile picture URL was unavailable; using a clean fallback avatar.');
-  }
-
-  const resolvedUser = normalizeUsername(data.user.screen_name || username);
-  return {
-    ok: true,
-    provider: 'syndication',
-    tweet: {
-      displayName: decodeHtmlEntities(data.user.name || resolvedUser),
-      username: resolvedUser,
-      verified,
-      badgeType,
-      text: decodeHtmlEntities(data.text).trim(),
-      avatarUrl,
-      originalUrl: canonicalUrl.includes('/i/status/')
-        ? `https://x.com/${resolvedUser}/status/${tweetId}`
-        : canonicalUrl,
-      isCustomAvatar: false,
-    },
-    warnings,
-  };
+  return mapSyndicationPayload(data, 'syndication', username, tweetId, canonicalUrl);
 }
 
 async function tryOfficialXOEmbed(
@@ -537,10 +607,10 @@ async function raceFirstSuccess(
  * Extracts public tweet metadata from an X/Twitter URL without requiring API keys or backend services.
  *
  * Strategy:
- * 1. Race FxEmbed (api.fxtwitter.com) and VxTwitter (api.vxtwitter.com) in parallel — returns
- *    immediately as soon as either succeeds (no sequential hang).
- * 2. If direct third-party endpoints are blocked or time out on the user's network, race
- *    X Syndication (via allOrigins CORS) and X's official publish.x.com/oembed in parallel.
+ * 1. Race FxEmbed (api.fxtwitter.com), React-Tweet (react-tweet.vercel.app), and VxTwitter
+ *    in parallel — returns immediately as soon as any succeeds.
+ * 2. If all Tier 1 endpoints are blocked or fail on the user's network, race Official X oEmbed
+ *    (publish.x.com/oembed) and X Syndication (via allOrigins CORS) in parallel.
  */
 export async function extractTweetFromUrl(rawUrl: string): Promise<TweetExtractionResponse> {
   const parsed = parseTweetUrl(rawUrl);
@@ -554,44 +624,53 @@ export async function extractTweetFromUrl(rawUrl: string): Promise<TweetExtracti
 
   const { username, tweetId, canonicalUrl } = parsed.data;
 
-  // Tier 1: Race FxTwitter and VxTwitter in parallel
+  // Tier 1: Race FxTwitter, React-Tweet (Vercel), and VxTwitter in parallel
   const fxPromise = tryFxTwitter(username, tweetId, canonicalUrl);
+  const reactTweetPromise = tryReactTweetApi(username, tweetId, canonicalUrl);
   const vxPromise = tryVxTwitter(username, tweetId, canonicalUrl);
 
-  const tier1Success = await raceFirstSuccess([fxPromise, vxPromise]);
+  const tier1Success = await raceFirstSuccess([fxPromise, reactTweetPromise, vxPromise]);
   if (tier1Success) {
     return tier1Success;
   }
 
-  const [fxRes, vxRes] = await Promise.all([fxPromise, vxPromise]);
+  const [fxRes, reactTweetRes, vxRes] = await Promise.all([
+    fxPromise,
+    reactTweetPromise,
+    vxPromise,
+  ]);
   if (fxRes.ok) return fxRes;
+  if (reactTweetRes.ok) return reactTweetRes;
   if (vxRes.ok) return vxRes;
 
   if (fxRes.code === 'PRIVATE_ACCOUNT') {
     return fxRes;
   }
-  if (fxRes.code === 'NOT_FOUND' && vxRes.code === 'NOT_FOUND') {
+  if (
+    fxRes.code === 'NOT_FOUND' &&
+    (reactTweetRes.code === 'NOT_FOUND' || vxRes.code === 'NOT_FOUND')
+  ) {
     return fxRes;
   }
 
-  // Tier 2: Race X Syndication (proxy) and Official X oEmbed in parallel
-  const syndicationPromise = trySyndicationViaProxy(username, tweetId, canonicalUrl);
+  // Tier 2: Race Official X oEmbed and X Syndication (proxy) in parallel
   const oembedPromise = tryOfficialXOEmbed(username, tweetId, canonicalUrl);
+  const syndicationPromise = trySyndicationViaProxy(username, tweetId, canonicalUrl);
 
-  const tier2Success = await raceFirstSuccess([syndicationPromise, oembedPromise]);
+  const tier2Success = await raceFirstSuccess([oembedPromise, syndicationPromise]);
   if (tier2Success) {
     return tier2Success;
   }
 
-  const [syndicationRes, oembedRes] = await Promise.all([syndicationPromise, oembedPromise]);
-  if (syndicationRes.ok) return syndicationRes;
+  const [oembedRes, syndicationRes] = await Promise.all([oembedPromise, syndicationPromise]);
   if (oembedRes.ok) return oembedRes;
+  if (syndicationRes.ok) return syndicationRes;
 
   if (oembedRes.code === 'NOT_FOUND' || oembedRes.code === 'PRIVATE_ACCOUNT') {
     return oembedRes;
   }
-  if (syndicationRes.code === 'NOT_FOUND') {
-    return syndicationRes;
+  if (reactTweetRes.code === 'NOT_FOUND' || syndicationRes.code === 'NOT_FOUND') {
+    return reactTweetRes.code === 'NOT_FOUND' ? reactTweetRes : syndicationRes;
   }
   if (fxRes.code === 'RATE_LIMITED') {
     return fxRes;
@@ -601,6 +680,6 @@ export async function extractTweetFromUrl(rawUrl: string): Promise<TweetExtracti
     ok: false,
     code: oembedRes.code,
     message:
-      'Could not reach public X metadata endpoints from this network. You can still create your PNG by editing the tweet fields manually below.',
+      'Could not reach public X metadata endpoints from this network (if using Brave Shields or an ad-blocker, try lowering shields for this site). You can still create your PNG by editing all fields manually below.',
   };
 }

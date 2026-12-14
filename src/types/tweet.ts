@@ -56,7 +56,7 @@ export type ExtractionErrorCode =
 export interface ExtractionResult {
   ok: true;
   tweet: TweetData;
-  provider: 'fxtwitter' | 'vxtwitter' | 'syndication' | 'oembed';
+  provider: 'fxtwitter' | 'vxtwitter' | 'react-tweet' | 'syndication' | 'oembed';
   warnings: string[];
 }
 
