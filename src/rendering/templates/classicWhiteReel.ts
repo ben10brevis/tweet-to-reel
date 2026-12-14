@@ -1,4 +1,11 @@
-import type { CanvasLayoutConfig, TweetData, VerificationBadgeType } from '../../types/tweet';
+import type {
+  CanvasLayoutConfig,
+  MediaAspectPreset,
+  MediaFrameRect,
+  MediaLayoutConfig,
+  TweetData,
+  VerificationBadgeType,
+} from '../../types/tweet';
 import { normalizeUsername } from '../../utils/tweetUrl';
 import { wrapTweetText } from '../../utils/textTokens';
 
@@ -11,6 +18,15 @@ export const DEFAULT_LAYOUT_CONFIG: CanvasLayoutConfig = {
   topOffset: 190,
   horizontalPadding: 72,
   showXBranding: true,
+};
+
+export const DEFAULT_MEDIA_LAYOUT: MediaLayoutConfig = {
+  fitMode: 'contain',
+  aspectPreset: 'original',
+  scalePercent: 100,
+  gapBelowText: 38,
+  offsetX: 0,
+  cornerRadius: 20,
 };
 
 export const CANVAS_FONT_STACK =
@@ -28,11 +44,21 @@ const COLORS = {
   avatarBorder: 'rgba(15, 20, 25, 0.08)',
 };
 
+export type MediaDrawable = HTMLImageElement | HTMLVideoElement | HTMLCanvasElement;
+
+export interface MediaSourceInput {
+  drawable: MediaDrawable | null;
+  naturalWidth: number;
+  naturalHeight: number;
+  layout: MediaLayoutConfig;
+}
+
 export interface RenderMetrics {
   headerBottomY: number;
   contentBottomY: number;
   remainingBottomSpace: number;
   overflowedBottom: boolean;
+  mediaRect: MediaFrameRect | null;
 }
 
 function getInitials(displayName: string, username: string): string {
@@ -42,6 +68,128 @@ function getInitials(displayName: string, username: string): string {
     return `${Array.from(words[0])[0] ?? ''}${Array.from(words[1])[0] ?? ''}`.toUpperCase();
   }
   return Array.from(source).slice(0, 2).join('').toUpperCase() || 'X';
+}
+
+function traceRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  radius: number
+): void {
+  const r = Math.max(0, Math.min(radius, width / 2, height / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + width - r, y);
+  ctx.quadraticCurveTo(x + width, y, x + width, y + r);
+  ctx.lineTo(x + width, y + height - r);
+  ctx.quadraticCurveTo(x + width, y + height, x + width - r, y + height);
+  ctx.lineTo(x + r, y + height);
+  ctx.quadraticCurveTo(x, y + height, x, y + height - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+function toEven(value: number): number {
+  const rounded = Math.round(value);
+  return Math.max(2, rounded % 2 === 0 ? rounded : rounded - 1);
+}
+
+function resolveAspectRatio(
+  preset: MediaAspectPreset,
+  naturalWidth: number,
+  naturalHeight: number
+): number {
+  const safeNatural = naturalWidth > 0 && naturalHeight > 0 ? naturalWidth / naturalHeight : 1;
+  switch (preset) {
+    case '16:9':
+      return 16 / 9;
+    case '4:3':
+      return 4 / 3;
+    case '1:1':
+      return 1;
+    case '4:5':
+      return 4 / 5;
+    case 'original':
+    default:
+      return safeNatural;
+  }
+}
+
+/**
+ * Computes the exact integer media frame rectangle (guaranteed even dimensions for H.264)
+ * placed immediately below the tweet text and centered horizontally inside the white canvas.
+ */
+export function computeMediaFrameRect(params: {
+  outputWidth: number;
+  outputHeight: number;
+  contentWidth: number;
+  headerBottomY: number;
+  contentBottomY: number;
+  naturalWidth: number;
+  naturalHeight: number;
+  mediaLayout: MediaLayoutConfig;
+}): MediaFrameRect {
+  const {
+    outputWidth,
+    outputHeight,
+    contentWidth,
+    headerBottomY,
+    contentBottomY,
+    naturalWidth,
+    naturalHeight,
+    mediaLayout,
+  } = params;
+
+  const resScale = outputWidth / 1080;
+  const clampedScale = Math.max(40, Math.min(100, mediaLayout.scalePercent));
+  let frameWidth = toEven(contentWidth * (clampedScale / 100));
+
+  const targetRatio = resolveAspectRatio(
+    mediaLayout.aspectPreset,
+    naturalWidth,
+    naturalHeight
+  );
+  let frameHeight = toEven(frameWidth / targetRatio);
+
+  const minY = Math.round(headerBottomY + 18 * resScale);
+  const desiredY = Math.round(contentBottomY + mediaLayout.gapBelowText * resScale);
+  const maxY = Math.round(outputHeight - 160 * resScale);
+  const frameY = Math.max(minY, Math.min(maxY, desiredY));
+
+  const bottomSafeMargin = Math.round(72 * resScale);
+  const maxAvailableHeight = toEven(Math.max(120 * resScale, outputHeight - frameY - bottomSafeMargin));
+
+  if (frameHeight > maxAvailableHeight) {
+    if (mediaLayout.aspectPreset === 'original' || mediaLayout.fitMode === 'contain') {
+      const shrink = maxAvailableHeight / frameHeight;
+      frameHeight = maxAvailableHeight;
+      frameWidth = toEven(Math.max(120 * resScale, frameWidth * shrink));
+    } else {
+      frameHeight = maxAvailableHeight;
+    }
+  }
+
+  const sideMargin = Math.round(16 * resScale);
+  const rawX = (outputWidth - frameWidth) / 2 + mediaLayout.offsetX * resScale;
+  const frameX = Math.round(
+    Math.max(sideMargin, Math.min(outputWidth - frameWidth - sideMargin, rawX))
+  );
+
+  const cornerRadius = Math.min(
+    Math.round(mediaLayout.cornerRadius * resScale),
+    Math.floor(Math.min(frameWidth, frameHeight) / 2)
+  );
+
+  return {
+    x: frameX,
+    y: frameY,
+    width: frameWidth,
+    height: frameHeight,
+    cornerRadius,
+  };
 }
 
 function drawCoverAvatar(
@@ -71,7 +219,6 @@ function drawCoverAvatar(
   ctx.drawImage(image, drawX, drawY, drawW, drawH);
   ctx.restore();
 
-  // Subtle hairline ring for clean definition against pure white background
   ctx.save();
   ctx.beginPath();
   ctx.arc(x + size / 2, y + size / 2, size / 2 - 0.5, 0, Math.PI * 2);
@@ -110,9 +257,6 @@ function drawFallbackAvatar(
   ctx.restore();
 }
 
-/**
- * Draws a crisp vector X/Twitter verified badge (scalloped seal + checkmark).
- */
 function drawVerifiedBadge(
   ctx: CanvasRenderingContext2D,
   cx: number,
@@ -131,7 +275,6 @@ function drawVerifiedBadge(
   ctx.save();
   ctx.translate(cx, cy);
 
-  // Scalloped 8-lobe badge silhouette
   const lobes = 8;
   const outerR = radius;
   const innerR = radius * 0.82;
@@ -151,12 +294,10 @@ function drawVerifiedBadge(
   ctx.fillStyle = fillColor;
   ctx.fill();
 
-  // Inner circle smooths the seal cleanly
   ctx.beginPath();
   ctx.arc(0, 0, radius * 0.83, 0, Math.PI * 2);
   ctx.fill();
 
-  // Checkmark
   ctx.beginPath();
   ctx.moveTo(-radius * 0.36, radius * 0.03);
   ctx.lineTo(-radius * 0.1, radius * 0.28);
@@ -170,10 +311,6 @@ function drawVerifiedBadge(
   ctx.restore();
 }
 
-/**
- * Draws the stylized "𝕏.com" branding aligned to the right edge of the header.
- * Returns total rendered width so the display name can avoid overlapping it.
- */
 function drawXDotComBranding(
   ctx: CanvasRenderingContext2D,
   rightEdgeX: number,
@@ -195,10 +332,8 @@ function drawXDotComBranding(
   const totalWidth = logoSize + gap + dotComWidth;
   const startX = rightEdgeX - totalWidth;
 
-  // Draw '.com'
   ctx.fillText(dotComText, startX + logoSize + gap, centerY + 1);
 
-  // Draw crisp vector X logo (official proportions normalized to 24x24 viewBox)
   const scale = logoSize / 24;
   const logoTopY = centerY - logoSize / 2;
   ctx.translate(startX, logoTopY);
@@ -230,16 +365,57 @@ function truncateTextToWidth(
   return chars.join('') + ellipsis;
 }
 
+function drawMediaIntoRoundedFrame(
+  ctx: CanvasRenderingContext2D,
+  drawable: MediaDrawable,
+  naturalWidth: number,
+  naturalHeight: number,
+  rect: MediaFrameRect,
+  fitMode: 'contain' | 'cover'
+): void {
+  if (!naturalWidth || !naturalHeight) return;
+
+  ctx.save();
+  traceRoundedRect(ctx, rect.x, rect.y, rect.width, rect.height, rect.cornerRadius);
+  ctx.clip();
+
+  // Keep white canvas background behind contain-fitted media
+  ctx.fillStyle = COLORS.background;
+  ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
+
+  const scale =
+    fitMode === 'cover'
+      ? Math.max(rect.width / naturalWidth, rect.height / naturalHeight)
+      : Math.min(rect.width / naturalWidth, rect.height / naturalHeight);
+
+  const drawW = naturalWidth * scale;
+  const drawH = naturalHeight * scale;
+  const drawX = rect.x + (rect.width - drawW) / 2;
+  const drawY = rect.y + (rect.height - drawH) / 2;
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(drawable, drawX, drawY, drawW, drawH);
+  ctx.restore();
+}
+
 /**
- * Renders the Classic White Instagram Reel 9:16 Tweet template onto the supplied 2D context.
+ * Renders the Classic White Instagram Reel 9:16 Tweet template (with optional embedded image/video frame).
  */
 export function renderClassicWhiteReel(
   ctx: CanvasRenderingContext2D,
   tweet: TweetData,
   config: CanvasLayoutConfig,
-  avatarImage: HTMLImageElement | null
+  avatarImage: HTMLImageElement | null,
+  media?: MediaSourceInput | null
 ): RenderMetrics {
-  const { width, height, horizontalPadding, topOffset, avatarSize, textSize, showXBranding } = config;
+  const { width, height, showXBranding } = config;
+  const resScale = width / 1080;
+
+  const horizontalPadding = Math.round(config.horizontalPadding * resScale);
+  const topOffset = Math.round(config.topOffset * resScale);
+  const avatarSize = Math.round(config.avatarSize * resScale);
+  const textSize = Math.round(config.textSize * resScale);
 
   // 1. Pure white background (#FFFFFF) — no borders, placeholders, or watermarks
   ctx.save();
@@ -263,15 +439,19 @@ export function renderClassicWhiteReel(
 
   // 3. Right-side X.com branding
   const headerCenterY = avatarY + avatarSize / 2;
-  const headerScale = Math.max(0.82, Math.min(1.18, avatarSize / 100));
+  const headerScale = Math.max(0.82, Math.min(1.18, config.avatarSize / 100)) * resScale;
   let brandingReservedWidth = 0;
   if (showXBranding) {
-    brandingReservedWidth = drawXDotComBranding(ctx, contentRight, headerCenterY, headerScale) + 24;
+    brandingReservedWidth =
+      drawXDotComBranding(ctx, contentRight, headerCenterY, headerScale) + Math.round(24 * resScale);
   }
 
   // 4. Display Name, Verification Badge, and @username
   const textStartX = avatarX + avatarSize + Math.round(22 * headerScale);
-  const maxHeaderTextWidth = Math.max(120, contentRight - brandingReservedWidth - textStartX);
+  const maxHeaderTextWidth = Math.max(
+    Math.round(120 * resScale),
+    contentRight - brandingReservedWidth - textStartX
+  );
 
   const nameFontSize = Math.round(34 * headerScale);
   const handleFontSize = Math.round(29 * headerScale);
@@ -295,7 +475,7 @@ export function renderClassicWhiteReel(
   const fittedName = truncateTextToWidth(
     ctx,
     displayName,
-    Math.max(60, maxHeaderTextWidth - reservedForBadge)
+    Math.max(Math.round(60 * resScale), maxHeaderTextWidth - reservedForBadge)
   );
   ctx.fillText(fittedName, textStartX, nameLineCenterY);
 
@@ -313,7 +493,8 @@ export function renderClassicWhiteReel(
 
   // 5. Tweet Text Content
   const headerBottomY = avatarY + avatarSize;
-  const bodyStartY = headerBottomY + Math.round(42 * Math.max(0.85, textSize / 37));
+  const bodyStartY =
+    headerBottomY + Math.round(42 * Math.max(0.85, config.textSize / 37) * resScale);
   const lineHeight = Math.round(textSize * 1.4);
   const emptyLineHeight = Math.round(textSize * 0.72);
 
@@ -342,13 +523,79 @@ export function renderClassicWhiteReel(
   }
   ctx.restore();
 
-  const contentBottomY = cursorY;
-  const remainingBottomSpace = Math.max(0, height - contentBottomY);
+  // 6. Optional Media Section placed directly below tweet text
+  let mediaRect: MediaFrameRect | null = null;
+  let compositionBottomY = cursorY;
+
+  if (media && media.naturalWidth > 0 && media.naturalHeight > 0) {
+    mediaRect = computeMediaFrameRect({
+      outputWidth: width,
+      outputHeight: height,
+      contentWidth,
+      headerBottomY,
+      contentBottomY: cursorY,
+      naturalWidth: media.naturalWidth,
+      naturalHeight: media.naturalHeight,
+      mediaLayout: media.layout,
+    });
+
+    if (media.drawable) {
+      drawMediaIntoRoundedFrame(
+        ctx,
+        media.drawable,
+        media.naturalWidth,
+        media.naturalHeight,
+        mediaRect,
+        media.layout.fitMode
+      );
+    }
+
+    compositionBottomY = mediaRect.y + mediaRect.height;
+  }
+
+  const remainingBottomSpace = Math.max(0, height - compositionBottomY);
 
   return {
     headerBottomY,
-    contentBottomY,
+    contentBottomY: cursorY,
     remainingBottomSpace,
-    overflowedBottom: contentBottomY > height - 80,
+    overflowedBottom: compositionBottomY > height - Math.round(60 * resScale),
+    mediaRect,
   };
+}
+
+/**
+ * Renders the static white tweet template with a transparent rounded-rect cutout
+ * at the media frame position, ready for pixel-accurate FFmpeg video compositing.
+ */
+export function renderTweetOverlayWithMediaCutout(
+  ctx: CanvasRenderingContext2D,
+  tweet: TweetData,
+  config: CanvasLayoutConfig,
+  avatarImage: HTMLImageElement | null,
+  naturalWidth: number,
+  naturalHeight: number,
+  mediaLayout: MediaLayoutConfig
+): MediaFrameRect {
+  const metrics = renderClassicWhiteReel(ctx, tweet, config, avatarImage, {
+    drawable: null,
+    naturalWidth,
+    naturalHeight,
+    layout: mediaLayout,
+  });
+
+  if (!metrics.mediaRect) {
+    throw new Error('Could not compute media frame rectangle for video overlay');
+  }
+
+  const rect = metrics.mediaRect;
+
+  ctx.save();
+  ctx.globalCompositeOperation = 'destination-out';
+  traceRoundedRect(ctx, rect.x, rect.y, rect.width, rect.height, rect.cornerRadius);
+  ctx.fillStyle = '#000000';
+  ctx.fill();
+  ctx.restore();
+
+  return rect;
 }

@@ -1,14 +1,29 @@
 import React, { useRef } from 'react';
-import { Trash2, Upload } from 'lucide-react';
-import type { CanvasLayoutConfig, TweetData, VerificationBadgeType } from '../types/tweet';
+import { Film, Image as ImageIcon, Trash2, Upload } from 'lucide-react';
+import type {
+  CanvasLayoutConfig,
+  MediaAspectPreset,
+  MediaFitMode,
+  MediaLayoutConfig,
+  TweetData,
+  UploadedMedia,
+  VerificationBadgeType,
+} from '../types/tweet';
+import { formatBytes, formatTimeSeconds } from '../utils/mediaLoader';
 import { normalizeUsername } from '../utils/tweetUrl';
 
 interface TweetEditorPanelProps {
   tweet: TweetData;
   layout: CanvasLayoutConfig;
+  uploadedMedia: UploadedMedia | null;
+  mediaLayout: MediaLayoutConfig;
+  mediaWarning: string | null;
   overflowedBottom: boolean;
   onTweetChange: (patch: Partial<TweetData>) => void;
   onLayoutChange: (patch: Partial<CanvasLayoutConfig>) => void;
+  onMediaUploadFile: (file: File, expectedKind?: 'image' | 'video') => void;
+  onMediaLayoutChange: (patch: Partial<MediaLayoutConfig>) => void;
+  onRemoveMedia: () => void;
   onAvatarUploadError: (message: string) => void;
 }
 
@@ -16,6 +31,19 @@ const BADGE_OPTIONS: { id: VerificationBadgeType; label: string; color: string }
   { id: 'blue', label: 'Blue', color: '#1D9BF0' },
   { id: 'gold', label: 'Gold', color: '#EAB308' },
   { id: 'grey', label: 'Grey', color: '#829AAB' },
+];
+
+const FIT_OPTIONS: { id: MediaFitMode; label: string; hint: string }[] = [
+  { id: 'contain', label: 'Contain', hint: 'No cropping' },
+  { id: 'cover', label: 'Cover', hint: 'Fill frame' },
+];
+
+const ASPECT_OPTIONS: { id: MediaAspectPreset; label: string }[] = [
+  { id: 'original', label: 'Original' },
+  { id: '16:9', label: '16:9' },
+  { id: '4:3', label: '4:3' },
+  { id: '1:1', label: '1:1' },
+  { id: '4:5', label: '4:5' },
 ];
 
 function getFallbackInitials(displayName: string, username: string): string {
@@ -30,14 +58,22 @@ function getFallbackInitials(displayName: string, username: string): string {
 export const TweetEditorPanel: React.FC<TweetEditorPanelProps> = ({
   tweet,
   layout,
+  uploadedMedia,
+  mediaLayout,
+  mediaWarning,
   overflowedBottom,
   onTweetChange,
   onLayoutChange,
+  onMediaUploadFile,
+  onMediaLayoutChange,
+  onRemoveMedia,
   onAvatarUploadError,
 }) => {
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const avatarInputRef = useRef<HTMLInputElement | null>(null);
+  const imageMediaInputRef = useRef<HTMLInputElement | null>(null);
+  const videoMediaInputRef = useRef<HTMLInputElement | null>(null);
 
-  const handleFileSelected = (event: React.ChangeEvent<HTMLInputElement>) => {
+  const handleAvatarSelected = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
@@ -67,12 +103,24 @@ export const TweetEditorPanel: React.FC<TweetEditorPanelProps> = ({
     reader.readAsDataURL(file);
   };
 
+  const handleMediaInput = (
+    event: React.ChangeEvent<HTMLInputElement>,
+    expectedKind: 'image' | 'video'
+  ) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    onMediaUploadFile(file, expectedKind);
+  };
+
   return (
-    <section className="panel-card" aria-label="Tweet editor controls">
+    <section className="panel-card" aria-label="Tweet and media editor controls">
       <div className="panel-header">
         <div className="panel-title-group">
-          <h2 className="panel-title">Edit Tweet &amp; Layout</h2>
-          <p className="panel-caption">Every change updates the 1080 × 1920 preview instantly</p>
+          <h2 className="panel-title">Edit Tweet &amp; Media</h2>
+          <p className="panel-caption">
+            Every change updates the live 9:16 preview immediately
+          </p>
         </div>
       </div>
 
@@ -91,17 +139,17 @@ export const TweetEditorPanel: React.FC<TweetEditorPanelProps> = ({
 
           <div className="avatar-buttons">
             <input
-              ref={fileInputRef}
+              ref={avatarInputRef}
               type="file"
               accept="image/*"
               className="sr-only"
-              onChange={handleFileSelected}
+              onChange={handleAvatarSelected}
               aria-label="Upload profile picture"
             />
             <button
               type="button"
               className="btn btn-secondary btn-sm"
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => avatarInputRef.current?.click()}
             >
               <Upload size={15} />
               <span>Upload Photo</span>
@@ -217,22 +265,224 @@ export const TweetEditorPanel: React.FC<TweetEditorPanelProps> = ({
           {overflowedBottom && (
             <div className="alert alert--warning" role="status">
               <div>
-                Tweet text is reaching the bottom edge of the 1080 × 1920 canvas. Consider reducing
-                Text Size or Top Position so there is room below for your CapCut video.
+                Content is very close to the bottom edge. Reduce Text Size, Top Position, or Media
+                Frame Size so white margin remains preserved.
               </div>
             </div>
           )}
         </div>
       </div>
 
+      {/* Media Upload & Frame Controls (V2) */}
+      <div className="editor-section">
+        <div className="field-label-row">
+          <span className="section-label">Media Below Tweet (Optional)</span>
+          {uploadedMedia && (
+            <button
+              type="button"
+              className="btn btn-ghost-danger btn-sm"
+              onClick={onRemoveMedia}
+            >
+              <Trash2 size={14} />
+              <span>Remove Media</span>
+            </button>
+          )}
+        </div>
+
+        <input
+          ref={imageMediaInputRef}
+          type="file"
+          accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+          className="sr-only"
+          onChange={(e) => handleMediaInput(e, 'image')}
+          aria-label="Upload image below tweet"
+        />
+        <input
+          ref={videoMediaInputRef}
+          type="file"
+          accept=".mp4,.webm,.mov,.m4v,video/mp4,video/webm,video/quicktime"
+          className="sr-only"
+          onChange={(e) => handleMediaInput(e, 'video')}
+          aria-label="Upload video below tweet"
+        />
+
+        <div className="media-upload-grid">
+          <button
+            type="button"
+            className={`media-upload-btn ${uploadedMedia?.kind === 'image' ? 'is-active' : ''}`}
+            onClick={() => imageMediaInputRef.current?.click()}
+          >
+            <ImageIcon size={18} />
+            <div>
+              <div className="media-upload-title">
+                {uploadedMedia?.kind === 'image' ? 'Replace Image' : 'Upload Image'}
+              </div>
+              <div className="media-upload-sub">JPG, PNG, WebP</div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            className={`media-upload-btn ${uploadedMedia?.kind === 'video' ? 'is-active' : ''}`}
+            onClick={() => videoMediaInputRef.current?.click()}
+          >
+            <Film size={18} />
+            <div>
+              <div className="media-upload-title">
+                {uploadedMedia?.kind === 'video' ? 'Replace Video' : 'Upload Video'}
+              </div>
+              <div className="media-upload-sub">MP4, WebM, MOV</div>
+            </div>
+          </button>
+        </div>
+
+        {uploadedMedia && (
+          <div className="media-meta-bar">
+            <span className="media-meta-name" title={uploadedMedia.name}>
+              {uploadedMedia.name}
+            </span>
+            <span className="media-meta-specs">
+              {uploadedMedia.naturalWidth} × {uploadedMedia.naturalHeight}
+              {uploadedMedia.kind === 'video' && uploadedMedia.durationSeconds > 0
+                ? ` • ${formatTimeSeconds(uploadedMedia.durationSeconds)}`
+                : ''}
+              {` • ${formatBytes(uploadedMedia.sizeBytes)}`}
+            </span>
+          </div>
+        )}
+
+        {mediaWarning && (
+          <div className="alert alert--warning" role="status">
+            <div>{mediaWarning}</div>
+          </div>
+        )}
+
+        {uploadedMedia && (
+          <div className="media-controls-stack">
+            <div className="field">
+              <span className="field-label">Fit Mode</span>
+              <div className="segmented-two" role="group" aria-label="Media fit mode">
+                {FIT_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`segment-btn ${mediaLayout.fitMode === opt.id ? 'is-active' : ''}`}
+                    onClick={() => onMediaLayoutChange({ fitMode: opt.id })}
+                  >
+                    <span>{opt.label}</span>
+                    <span className="segment-hint">{opt.hint}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="field">
+              <span className="field-label">Frame Aspect Ratio</span>
+              <div className="aspect-pills" role="group" aria-label="Media frame aspect ratio">
+                {ASPECT_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`aspect-pill ${mediaLayout.aspectPreset === opt.id ? 'is-active' : ''}`}
+                    onClick={() => onMediaLayoutChange({ aspectPreset: opt.id })}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="field-grid field-grid--two">
+              <div className="field">
+                <div className="field-label-row">
+                  <label className="field-label" htmlFor="media-scale-range">
+                    Media Frame Size
+                  </label>
+                  <span className="field-value-chip">{mediaLayout.scalePercent}%</span>
+                </div>
+                <input
+                  id="media-scale-range"
+                  type="range"
+                  className="range-input"
+                  min={50}
+                  max={100}
+                  step={2}
+                  value={mediaLayout.scalePercent}
+                  onChange={(e) => onMediaLayoutChange({ scalePercent: Number(e.target.value) })}
+                />
+              </div>
+
+              <div className="field">
+                <div className="field-label-row">
+                  <label className="field-label" htmlFor="media-radius-range">
+                    Corner Radius
+                  </label>
+                  <span className="field-value-chip">{mediaLayout.cornerRadius} px</span>
+                </div>
+                <input
+                  id="media-radius-range"
+                  type="range"
+                  className="range-input"
+                  min={0}
+                  max={48}
+                  step={2}
+                  value={mediaLayout.cornerRadius}
+                  onChange={(e) => onMediaLayoutChange({ cornerRadius: Number(e.target.value) })}
+                />
+              </div>
+            </div>
+
+            <div className="field-grid field-grid--two">
+              <div className="field">
+                <div className="field-label-row">
+                  <label className="field-label" htmlFor="media-gap-range">
+                    Space Below Tweet
+                  </label>
+                  <span className="field-value-chip">{mediaLayout.gapBelowText} px</span>
+                </div>
+                <input
+                  id="media-gap-range"
+                  type="range"
+                  className="range-input"
+                  min={8}
+                  max={220}
+                  step={4}
+                  value={mediaLayout.gapBelowText}
+                  onChange={(e) => onMediaLayoutChange({ gapBelowText: Number(e.target.value) })}
+                />
+              </div>
+
+              <div className="field">
+                <div className="field-label-row">
+                  <label className="field-label" htmlFor="media-x-range">
+                    Horizontal Offset
+                  </label>
+                  <span className="field-value-chip">{mediaLayout.offsetX} px</span>
+                </div>
+                <input
+                  id="media-x-range"
+                  type="range"
+                  className="range-input"
+                  min={-120}
+                  max={120}
+                  step={4}
+                  value={mediaLayout.offsetX}
+                  onChange={(e) => onMediaLayoutChange({ offsetX: Number(e.target.value) })}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
       {/* Layout & Typography Controls */}
       <div className="editor-section">
-        <span className="section-label">Canvas Positioning &amp; Sizing</span>
+        <span className="section-label">Tweet Typography &amp; Positioning</span>
 
         <div className="field">
           <div className="field-label-row">
             <label className="field-label" htmlFor="text-size-range">
-              Text Size
+              Font Size
             </label>
             <span className="field-value-chip">{layout.textSize} px</span>
           </div>

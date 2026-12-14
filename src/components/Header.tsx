@@ -1,6 +1,14 @@
 import React from 'react';
+import type { OutputFormat, OutputResolutionPreset } from '../types/tweet';
 
-export const Header: React.FC = () => {
+interface HeaderProps {
+  outputFormat: OutputFormat;
+  resolutionPreset: OutputResolutionPreset;
+}
+
+export const Header: React.FC<HeaderProps> = ({ outputFormat, resolutionPreset }) => {
+  const dimsLabel = resolutionPreset === '720x1280' ? '720 × 1280' : '1080 × 1920';
+
   return (
     <header className="studio-header">
       <div className="studio-header-inner">
@@ -20,13 +28,15 @@ export const Header: React.FC = () => {
               <span className="brand-name">NAVVORA</span>
               <span className="brand-subtitle">Tweet Studio</span>
             </div>
-            <span className="brand-subtitle">9:16 Reel-ready Tweet PNG generator</span>
+            <span className="brand-subtitle">Tweet + Image/Video to 9:16 Reel PNG &amp; MP4</span>
           </div>
         </div>
 
         <div className="header-badges">
-          <span className="badge-pill">1080 × 1920</span>
-          <span className="badge-pill badge-pill--accent">Version 1.0</span>
+          <span className="badge-pill">
+            {dimsLabel} {outputFormat.toUpperCase()}
+          </span>
+          <span className="badge-pill badge-pill--accent">Version 2.0</span>
         </div>
       </div>
     </header>

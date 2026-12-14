@@ -1,9 +1,9 @@
 {
   "name": "navvora-tweet-studio",
   "private": true,
-  "version": "1.0.0",
+  "version": "2.0.0",
   "type": "module",
-  "description": "Convert public X (Twitter) posts into Instagram Reel-ready 9:16 (1080x1920) PNG images.",
+  "description": "Convert public X (Twitter) posts + images or videos into Instagram Reel-ready 9:16 (1080x1920) PNG and MP4 compositions.",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
@@ -11,6 +11,8 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@ffmpeg/ffmpeg": "^0.12.15",
+    "@ffmpeg/util": "^0.12.2",
     "lucide-react": "^0.511.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"

@@ -1,8 +1,15 @@
-import type { CanvasLayoutConfig, TweetData } from '../types/tweet';
+import type {
+  CanvasLayoutConfig,
+  MediaFrameRect,
+  MediaLayoutConfig,
+  TweetData,
+} from '../types/tweet';
 import { loadSafeAvatarImage } from '../services/avatarLoader';
 import {
   DEFAULT_LAYOUT_CONFIG,
   renderClassicWhiteReel,
+  renderTweetOverlayWithMediaCutout,
+  type MediaSourceInput,
   type RenderMetrics,
 } from './templates/classicWhiteReel';
 
@@ -12,13 +19,14 @@ export interface RenderCanvasResult {
 }
 
 /**
- * Renders the Tweet Studio composition onto an HTMLCanvasElement at exact configured dimensions (1080×1920).
+ * Renders the Tweet Studio composition onto an HTMLCanvasElement at exact configured dimensions.
  */
 export async function renderTweetToCanvas(
   canvas: HTMLCanvasElement,
   tweet: TweetData,
   config: CanvasLayoutConfig = DEFAULT_LAYOUT_CONFIG,
-  preloadedAvatar?: HTMLImageElement | null
+  preloadedAvatar?: HTMLImageElement | null,
+  media?: MediaSourceInput | null
 ): Promise<RenderCanvasResult> {
   if (canvas.width !== config.width) {
     canvas.width = config.width;
@@ -41,17 +49,17 @@ export async function renderTweetToCanvas(
     avatarWarning = loaded.warning;
   }
 
-  const metrics = renderClassicWhiteReel(ctx, tweet, config, avatarImage);
+  const metrics = renderClassicWhiteReel(ctx, tweet, config, avatarImage, media);
   return { metrics, avatarWarning };
 }
 
 /**
- * Exports a rendered 1080×1920 PNG Blob from a dedicated offscreen canvas,
- * ensuring exact pixel output and CORS-safe image embedding.
+ * Exports a rendered 9:16 PNG Blob (tweet only, tweet + image, or tweet + selected video frame).
  */
 export async function exportTweetAsPngBlob(
   tweet: TweetData,
-  config: CanvasLayoutConfig = DEFAULT_LAYOUT_CONFIG
+  config: CanvasLayoutConfig = DEFAULT_LAYOUT_CONFIG,
+  media?: MediaSourceInput | null
 ): Promise<{ blob: Blob; avatarWarning: string | null }> {
   if (typeof document !== 'undefined' && document.fonts?.ready) {
     try {
@@ -65,7 +73,13 @@ export async function exportTweetAsPngBlob(
   exportCanvas.width = config.width;
   exportCanvas.height = config.height;
 
-  const { avatarWarning } = await renderTweetToCanvas(exportCanvas, tweet, config);
+  const { avatarWarning } = await renderTweetToCanvas(
+    exportCanvas,
+    tweet,
+    config,
+    undefined,
+    media
+  );
 
   const blob = await new Promise<Blob>((resolve, reject) => {
     exportCanvas.toBlob(
@@ -85,9 +99,70 @@ export async function exportTweetAsPngBlob(
 }
 
 /**
- * Triggers a cross-browser (Desktop + Android Chrome/WebView) PNG download.
+ * Generates the RGBA overlay PNG (with transparent rounded media cutout) and exact frame rect
+ * for pixel-identical MP4 compositing via FFmpeg.wasm.
  */
-export function triggerPngDownload(blob: Blob, filename = 'Navvora-Tweet-Studio.png'): void {
+export async function generateVideoOverlayPng(
+  tweet: TweetData,
+  config: CanvasLayoutConfig,
+  naturalWidth: number,
+  naturalHeight: number,
+  mediaLayout: MediaLayoutConfig
+): Promise<{ pngBytes: Uint8Array; mediaRect: MediaFrameRect; avatarWarning: string | null }> {
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    try {
+      await document.fonts.ready;
+    } catch {
+      // Proceed with fallback fonts
+    }
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = config.width;
+  canvas.height = config.height;
+
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Could not acquire 2D canvas context');
+  }
+
+  const loaded = await loadSafeAvatarImage(tweet.avatarUrl);
+  const mediaRect = renderTweetOverlayWithMediaCutout(
+    ctx,
+    tweet,
+    config,
+    loaded.image,
+    naturalWidth,
+    naturalHeight,
+    mediaLayout
+  );
+
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(
+      (result) => {
+        if (result) {
+          resolve(result);
+        } else {
+          reject(new Error('Overlay PNG encoding failed'));
+        }
+      },
+      'image/png',
+      1.0
+    );
+  });
+
+  const buffer = await blob.arrayBuffer();
+  return {
+    pngBytes: new Uint8Array(buffer),
+    mediaRect,
+    avatarWarning: loaded.warning,
+  };
+}
+
+/**
+ * Triggers a cross-browser (Desktop + Android Chrome/WebView) file download.
+ */
+export function triggerFileDownload(blob: Blob, filename: string): void {
   const objectUrl = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = objectUrl;
@@ -98,8 +173,12 @@ export function triggerPngDownload(blob: Blob, filename = 'Navvora-Tweet-Studio.
   link.click();
   document.body.removeChild(link);
 
-  // Delay revocation slightly for Android Chrome download manager compatibility
+  // Delay revocation for Android Chrome download manager compatibility
   setTimeout(() => {
     URL.revokeObjectURL(objectUrl);
   }, 5000);
+}
+
+export function triggerPngDownload(blob: Blob, filename = 'Navvora-Tweet-Studio.png'): void {
+  triggerFileDownload(blob, filename);
 }
